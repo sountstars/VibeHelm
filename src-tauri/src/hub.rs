@@ -18,27 +18,91 @@ const TEXT_LIMIT: usize = 240;
 /// 审批卡片里展示的工具参数最多这么多字符
 const INPUT_LIMIT: usize = 4_000;
 
+/// 支持的 AI 编程助手。Qwen Code / CodeBuddy / Factory 的钩子格式和 Claude Code 一样;
+/// Gemini CLI 的事件名不同,进来时先换成 Claude 的叫法
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Serialize, Debug)]
 #[serde(rename_all = "lowercase")]
 pub enum Source {
     Claude,
     Codex,
+    Gemini,
+    Qwen,
+    Codebuddy,
+    Factory,
 }
 
 impl Source {
+    pub const ALL: [Source; 6] = [Self::Claude, Self::Codex, Self::Gemini, Self::Qwen, Self::Codebuddy, Self::Factory];
+
     pub fn parse(s: &str) -> Option<Self> {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "claude" => Some(Self::Claude),
-            "codex" => Some(Self::Codex),
-            _ => None,
-        }
+        let s = s.trim().to_ascii_lowercase();
+        Self::ALL.into_iter().find(|x| x.as_str() == s)
     }
 
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Claude => "claude",
             Self::Codex => "codex",
+            Self::Gemini => "gemini",
+            Self::Qwen => "qwen",
+            Self::Codebuddy => "codebuddy",
+            Self::Factory => "factory",
         }
+    }
+
+    pub fn display(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude Code",
+            Self::Codex => "Codex",
+            Self::Gemini => "Gemini CLI",
+            Self::Qwen => "Qwen Code",
+            Self::Codebuddy => "CodeBuddy",
+            Self::Factory => "Factory",
+        }
+    }
+}
+
+/// Gemini CLI 的事件名 → Claude Code 的叫法
+pub fn normalize_event(name: &str) -> &str {
+    match name {
+        "BeforeAgent" => "UserPromptSubmit",
+        "AfterAgent" => "Stop",
+        "BeforeTool" => "PreToolUse",
+        "AfterTool" => "PostToolUse",
+        other => other,
+    }
+}
+
+/// 会话跑在哪个终端里:钩子命令顺手带上的环境变量,用来「跳回终端」
+#[derive(Clone, Serialize, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Terminal {
+    /// TERM_PROGRAM:iTerm.app / Apple_Terminal / vscode / WarpTerminal / ghostty …
+    pub program: String,
+    /// macOS 上启动它的应用:__CFBundleIdentifier
+    pub bundle: String,
+    /// iTerm2 的会话:ITERM_SESSION_ID
+    pub iterm: String,
+    /// tmux 窗格:TMUX_PANE
+    pub tmux: String,
+}
+
+impl Terminal {
+    /// 解析钩子带来的「term=…;bundle=…;iterm=…;tmux=…」
+    pub fn parse(header: &str) -> Option<Self> {
+        let mut t = Terminal::default();
+        for part in header.split(';') {
+            let Some((k, v)) = part.split_once('=') else { continue };
+            let v = clip(v, 200);
+            match k.trim() {
+                "term" => t.program = v,
+                "bundle" => t.bundle = v,
+                "iterm" => t.iterm = v,
+                "tmux" => t.tmux = v,
+                _ => {}
+            }
+        }
+        (t != Terminal::default()).then_some(t)
     }
 }
 
@@ -81,6 +145,7 @@ pub struct Session {
     pub turn_started_at: Option<u64>,
     pub tools: u32,
     pub turns: u32,
+    pub terminal: Option<Terminal>,
 }
 
 #[derive(Clone, Serialize, Debug)]
@@ -95,6 +160,8 @@ pub struct Pending {
     pub summary: String,
     /// 完整参数(截断),审批前可以展开看
     pub input: String,
+    /// 「总是允许」会加的规则(助手自己给的建议);没有建议时为 None,界面不显示这个按钮
+    pub always: Option<String>,
     pub created_at: u64,
     pub deadline: u64,
 }
@@ -102,6 +169,8 @@ pub struct Pending {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Decision {
     Allow,
+    /// 允许,并按助手的建议加一条以后都允许的规则
+    AllowAlways,
     Deny,
     /// 不在指挥台处理,交回终端里由助手自己弹确认
     Pass,
@@ -111,6 +180,7 @@ impl Decision {
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "allow" => Some(Self::Allow),
+            "always" => Some(Self::AllowAlways),
             "deny" => Some(Self::Deny),
             "pass" => Some(Self::Pass),
             _ => None,
@@ -165,6 +235,38 @@ fn basename(path: &str) -> String {
     path.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().filter(|s| !s.is_empty()).unwrap_or(path).to_string()
 }
 
+/// 把助手给的 permission_suggestions 写成一句人话,比如「Bash(npm test:*)」「本会话自动接受编辑」
+pub fn describe_suggestions(v: &Value) -> Option<String> {
+    let list = v.as_array()?;
+    let mut parts = Vec::new();
+    for s in list {
+        match s.get("type").and_then(Value::as_str) {
+            Some("addRules") => {
+                for r in s.get("rules").and_then(Value::as_array).into_iter().flatten() {
+                    let tool = r.get("toolName").and_then(Value::as_str).unwrap_or("");
+                    match r.get("ruleContent").and_then(Value::as_str) {
+                        Some(c) if !c.is_empty() => parts.push(format!("{tool}({c})")),
+                        _ => parts.push(tool.to_string()),
+                    }
+                }
+            }
+            Some("setMode") => match s.get("mode").and_then(Value::as_str) {
+                Some("acceptEdits") => parts.push("自动接受文件修改".into()),
+                Some(m) => parts.push(format!("切换到 {m} 模式")),
+                None => {}
+            },
+            Some("addDirectories") => {
+                for d in s.get("directories").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
+                    parts.push(format!("允许访问 {d}"));
+                }
+            }
+            _ => {}
+        }
+    }
+    let parts: Vec<String> = parts.into_iter().filter(|p| !p.is_empty()).collect();
+    (!parts.is_empty()).then(|| clip(&parts.join("、"), TEXT_LIMIT))
+}
+
 /// 工具参数的一句话摘要:命令、文件、网址、搜索词;都没有就取第一个字符串参数
 pub fn summarize(tool: &str, input: &Value) -> Option<String> {
     let pick = |keys: &[&str]| keys.iter().find_map(|k| text(input, k));
@@ -213,6 +315,7 @@ impl Hub {
             turn_started_at: None,
             tools: 0,
             turns: 0,
+            terminal: None,
         });
         if let Some(cwd) = cwd {
             session.project = basename(&cwd);
@@ -241,7 +344,8 @@ impl Hub {
 
     /// 收一条钩子事件,返回需要提醒的变化
     pub fn apply(&mut self, source: Source, payload: &Value, now: u64) -> Vec<Notice> {
-        let Some(name) = text(payload, "hook_event_name") else { return Vec::new() };
+        let Some(raw) = text(payload, "hook_event_name") else { return Vec::new() };
+        let name = normalize_event(&raw).to_string();
         let mut notices = Vec::new();
         let tool_name = text(payload, "tool_name");
         let input = payload.get("tool_input").cloned().unwrap_or(Value::Null);
@@ -285,7 +389,8 @@ impl Hub {
             "Notification" => {
                 let kind = text(payload, "notification_type").unwrap_or_default();
                 let message = text(payload, "message").unwrap_or_default();
-                let permission = kind == "permission_prompt" || (kind.is_empty() && message.to_lowercase().contains("permission"));
+                // Claude:permission_prompt;Gemini:ToolPermission;老版本没有类型,看文字
+                let permission = kind == "permission_prompt" || kind == "ToolPermission" || (kind.is_empty() && message.to_lowercase().contains("permission"));
                 if permission {
                     s.phase = Phase::Waiting;
                     let key = s.key.clone();
@@ -327,6 +432,26 @@ impl Hub {
         notices
     }
 
+    /// 记下会话所在的终端(钩子每次都会带,取最新的)
+    pub fn set_terminal(&mut self, source: Source, payload: &Value, terminal: Terminal) {
+        let id = text(payload, "session_id").unwrap_or_else(|| "default".into());
+        if let Some(s) = self.sessions.get_mut(&format!("{}:{id}", source.as_str())) {
+            if s.terminal.as_ref() != Some(&terminal) {
+                s.terminal = Some(terminal);
+                self.version += 1;
+            }
+        }
+    }
+
+    pub fn session(&self, key: &str) -> Option<&Session> {
+        self.sessions.get(key)
+    }
+
+    /// 最早的一条待审批(全局快捷键处理它)
+    pub fn oldest_pending(&self) -> Option<u64> {
+        self.pending.first().map(|(p, _)| p.id)
+    }
+
     /// 登记一条待审批请求;返回编号和等结果用的接收端
     pub fn open_pending(&mut self, source: Source, payload: &Value, now: u64, timeout_ms: u64) -> (u64, Receiver<Decision>, Notice) {
         self.next_id += 1;
@@ -345,6 +470,7 @@ impl Hub {
             tool: tool.clone(),
             summary: s.detail.clone().unwrap_or_default(),
             input: clip(&serde_json::to_string_pretty(&input).unwrap_or_default(), INPUT_LIMIT),
+            always: payload.get("permission_suggestions").and_then(describe_suggestions),
             created_at: now,
             deadline: now + timeout_ms,
         };
@@ -544,6 +670,41 @@ mod tests {
         let _keep = hub.open_pending(Source::Claude, &req, 20, 1000);
         let order: Vec<String> = hub.snapshot().sessions.iter().map(|s| s.project.clone()).collect();
         assert_eq!(order, ["three", "two", "one"], "等确认 > 干活中 > 空闲");
+    }
+
+    #[test]
+    fn gemini_events_and_terminal() {
+        let mut hub = Hub::default();
+        let g = |name: &str| json!({ "hook_event_name": name, "session_id": "g1", "cwd": "/w/site", "tool_name": "run_shell_command", "tool_input": { "command": "ls" } });
+        hub.apply(Source::Gemini, &g("BeforeAgent"), 0);
+        assert_eq!(phase(&hub), Phase::Working);
+        hub.apply(Source::Gemini, &g("BeforeTool"), 1);
+        assert_eq!(hub.snapshot().sessions[0].detail.as_deref(), Some("ls"));
+        let n = hub.apply(Source::Gemini, &g("AfterAgent"), 30_000);
+        assert!(matches!(&n[..], [Notice::Done { millis: 30_000, .. }]));
+        let t = Terminal::parse("term=iTerm.app;bundle=com.googlecode.iterm2;iterm=w0t1p0:ABC;tmux=").unwrap();
+        assert_eq!((t.program.as_str(), t.iterm.as_str(), t.tmux.as_str()), ("iTerm.app", "w0t1p0:ABC", ""));
+        assert_eq!(Terminal::parse("term=;bundle="), None);
+        hub.set_terminal(Source::Gemini, &g("x"), t.clone());
+        assert_eq!(hub.snapshot().sessions[0].terminal, Some(t));
+        assert_eq!(Source::parse("CodeBuddy"), Some(Source::Codebuddy));
+        assert_eq!(Source::Qwen.display(), "Qwen Code");
+    }
+
+    #[test]
+    fn always_allow_label() {
+        let sug = json!([
+            { "type": "addRules", "rules": [{ "toolName": "Bash", "ruleContent": "npm test:*" }], "behavior": "allow", "destination": "localSettings" },
+            { "type": "setMode", "mode": "acceptEdits", "destination": "session" }
+        ]);
+        assert_eq!(describe_suggestions(&sug).as_deref(), Some("Bash(npm test:*)、自动接受文件修改"));
+        assert_eq!(describe_suggestions(&json!([])), None);
+        let mut hub = Hub::default();
+        let req = ev("PermissionRequest", json!({ "tool_name": "Bash", "tool_input": { "command": "npm test" }, "permission_suggestions": sug }));
+        let (id, _rx, _) = hub.open_pending(Source::Claude, &req, 0, 1000);
+        assert_eq!(hub.snapshot().pending[0].always.as_deref(), Some("Bash(npm test:*)、自动接受文件修改"));
+        assert_eq!(hub.oldest_pending(), Some(id));
+        assert_eq!(Decision::parse("always"), Some(Decision::AllowAlways));
     }
 
     #[test]

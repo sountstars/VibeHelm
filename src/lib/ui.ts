@@ -1,13 +1,14 @@
 // 两个窗口共用的界面片段:审批卡片、会话行、提示条
 
 import { clock, esc, modelLabel } from './format'
-import type { Pending, Session } from './types'
+import { SOURCE_NAMES, type Pending, type Session, type Source } from './types'
 
 const PHASE_TEXT = { working: '干活中', waiting: '等你确认', idle: '空闲', ended: '已结束' } as const
 
 export const phaseText = (p: Session['phase']) => PHASE_TEXT[p]
 
-export const sourceTag = (s: string) => `<span class="tag ${esc(s)}">${s === 'codex' ? 'Codex' : 'Claude'}</span>`
+/** 来源小标签:卡片上用短名字 */
+export const sourceTag = (s: string) => `<span class="tag ${esc(s)}">${esc((SOURCE_NAMES[s as Source] ?? s).replace(' Code', '').replace(' CLI', ''))}</span>`
 
 /** 审批卡片;hide 为隐私模式:不展示命令内容 */
 export function askCard(p: Pending, now: number, hide: boolean, compact = false): string {
@@ -25,9 +26,11 @@ export function askCard(p: Pending, now: number, hide: boolean, compact = false)
       ${!compact && !hide && p.input ? `<details class="small"><summary class="muted">完整参数</summary><pre class="mono small selectable">${esc(p.input)}</pre></details>` : ''}
       <div class="acts">
         <button class="btn primary" data-act="allow" data-id="${p.id}">允许</button>
+        ${p.always ? `<button class="btn" data-act="always" data-id="${p.id}" title="允许,并且以后都允许:${esc(p.always)}">总是允许</button>` : ''}
         <button class="btn danger" data-act="deny" data-id="${p.id}">拒绝</button>
         <button class="btn ghost small" data-act="pass" data-id="${p.id}" title="不在这里处理,让终端里的助手照常弹确认">回终端</button>
       </div>
+      ${p.always && !compact ? `<div class="small faint always-hint">「总是允许」会加规则:<span class="mono">${esc(p.always)}</span></div>` : ''}
       <div class="countdown"><span data-bar="${p.deadline}" data-total="${total}" style="width:${((left / total) * 100).toFixed(1)}%"></span></div>
     </article>`
 }

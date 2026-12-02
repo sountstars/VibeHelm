@@ -1,7 +1,7 @@
 {
   "name": "vibehelm",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "指挥台 VibeHelm:一个菜单栏就盯住所有 Claude Code / Codex 会话,远程审批、用量花费、每日战报",
   "type": "module",
   "license": "MIT",

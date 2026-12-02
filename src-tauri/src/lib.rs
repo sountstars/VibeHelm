@@ -2,10 +2,13 @@ mod bridge;
 mod http;
 mod hub;
 mod installer;
+mod jump;
 mod phone;
+mod push;
 mod server;
 mod settings;
 mod tray;
+mod update;
 mod usage;
 
 use std::path::PathBuf;
@@ -17,10 +20,10 @@ use std::time::Duration;
 use serde::Serialize;
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
+use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 use tauri_plugin_notification::NotificationExt;
 
 use crate::hub::{Decision, Hub, Notice, Phase, Snapshot, Source};
-use crate::installer::Target;
 use crate::phone::{Phone, PhoneServer};
 use crate::server::{Shared, Update};
 use crate::settings::Settings;
@@ -44,31 +47,55 @@ fn duration_text(ms: u64) -> String {
     }
 }
 
-fn source_name(s: Source) -> &'static str {
-    match s {
-        Source::Claude => "Claude",
-        Source::Codex => "Codex",
-    }
-}
-
-/// 按设置决定要不要弹系统通知
-fn notify(app: &AppHandle, settings: &Settings, notice: &Notice) {
+/// 一条提醒的标题和正文;None 表示按设置不需要提醒
+fn alert_text(settings: &Settings, notice: &Notice, for_push: bool) -> Option<(String, String)> {
     let hide = settings.hide_details;
-    let (title, body) = match notice {
-        Notice::Waiting { project, source, tool, summary, .. } if settings.notify_waiting => {
-            (format!("{project} 等你确认"), if hide || summary.is_empty() { format!("{} 想用 {tool}", source_name(*source)) } else { format!("{tool}:{summary}") })
+    let (want_waiting, want_done, want_failed) = if for_push {
+        (settings.push_waiting, settings.push_done, settings.push_failed)
+    } else {
+        (settings.notify_waiting, settings.notify_done, settings.notify_failed)
+    };
+    Some(match notice {
+        Notice::Waiting { project, source, tool, summary, .. } if want_waiting => {
+            (format!("{project} 等你确认"), if hide || summary.is_empty() { format!("{} 想用 {tool}", source.display()) } else { format!("{tool}:{summary}") })
         }
-        Notice::Done { project, source, millis, reply, .. } if settings.notify_done && *millis >= u64::from(settings.notify_done_min_secs) * 1000 => {
+        Notice::Done { project, source, millis, reply, .. } if want_done && *millis >= u64::from(settings.notify_done_min_secs) * 1000 => {
             let body = match reply {
                 Some(r) if !hide => r.clone(),
-                _ => format!("{} 用时 {}", source_name(*source), duration_text(*millis)),
+                _ => format!("{} 用时 {}", source.display(), duration_text(*millis)),
             };
             (format!("{project} 干完了 · {}", duration_text(*millis)), body)
         }
-        Notice::Failed { project, error, .. } if settings.notify_failed => (format!("{project} 出错了"), error.clone()),
-        _ => return,
-    };
-    let _ = app.notification().builder().title(title).body(body).show();
+        Notice::Failed { project, error, .. } if want_failed => (format!("{project} 出错了"), error.clone()),
+        _ => return None,
+    })
+}
+
+/// 手机审批网页的地址(开着时放进推送里,点开就能批)
+fn phone_url(settings: &Settings) -> Option<String> {
+    settings.phone_enabled.then(|| phone::lan_ip().map(|ip| format!("http://{ip}:{}/#{}", settings.phone_port, settings.phone_token))).flatten()
+}
+
+/// 系统通知 + 手机推送
+fn alert(app: &AppHandle, settings: &Settings, notice: &Notice) {
+    if let Some((title, body)) = alert_text(settings, notice, false) {
+        let _ = app.notification().builder().title(title).body(body).show();
+    }
+    let channels: Vec<push::Channel> = settings.push.iter().filter(|c| c.enabled).cloned().collect();
+    if channels.is_empty() {
+        return;
+    }
+    let Some((title, body)) = alert_text(settings, notice, true) else { return };
+    let urgent = matches!(notice, Notice::Waiting { .. });
+    // 推送标题带上「指挥台」:钉钉机器人的关键词校验要用
+    let msg = push::Message { title: format!("指挥台 · {title}"), body, url: if urgent { phone_url(settings) } else { None }, urgent };
+    thread::spawn(move || {
+        for ch in channels {
+            if let Ok(req) = push::build(&ch, &msg) {
+                let _ = push::send(&req);
+            }
+        }
+    });
 }
 
 /// 把服务产生的变化推给界面:状态变化合并成 100 毫秒一次,提醒立刻处理
@@ -80,7 +107,7 @@ fn pump(app: AppHandle, rx: Receiver<Update>) {
                 Update::Changed => *changed = true,
                 Update::Notice(n) => {
                     let state = app.state::<App>();
-                    notify(&app, &state.shared.settings(), &n);
+                    alert(&app, &state.shared.settings(), &n);
                     let _ = app.emit("notice", &n);
                 }
             };
@@ -146,6 +173,7 @@ fn settings_set(app: AppHandle, state: State<App>, patch: Value) -> Result<Setti
     next.save(&state.settings_path)?;
     *state.shared.settings.write().unwrap_or_else(|e| e.into_inner()) = next.clone();
     apply_phone(&app, &state, &next);
+    apply_hotkeys(&app, next.hotkeys);
     let _ = app.emit("settings", &next);
     Ok(next)
 }
@@ -198,40 +226,86 @@ fn phone_reset_token(app: AppHandle, state: State<App>) -> Result<Settings, Stri
 #[tauri::command]
 fn hook_status(state: State<App>) -> installer::Status {
     let exe = std::env::current_exe().unwrap_or_default();
-    let claude = installer::claude_settings_path().unwrap_or_default();
-    let codex = installer::codex_hooks_path().unwrap_or_default();
-    let codex_installed = installer::installed_at(&codex);
-    installer::Status {
-        listening: state.listen_error.is_none(),
-        port: server::PORT,
-        claude_installed: installer::installed_at(&claude),
-        claude_path: claude.to_string_lossy().into_owned(),
-        codex_installed,
-        codex_path: codex.to_string_lossy().into_owned(),
-        codex_stale: codex_installed && !installer::codex_path_current(&codex, &exe),
-        exe_temporary: installer::exe_is_temporary(&exe),
-    }
+    installer::status(state.listen_error.is_none(), &exe)
 }
 
-fn target_of(name: &str) -> Result<(Target, PathBuf), String> {
-    match name {
-        "claude" => Ok((Target::Claude, installer::claude_settings_path().ok_or("找不到用户目录")?)),
-        "codex" => Ok((Target::Codex, installer::codex_hooks_path().ok_or("找不到用户目录")?)),
-        _ => Err("未知的助手".into()),
-    }
+fn source_of(name: &str) -> Result<(Source, PathBuf), String> {
+    let source = Source::parse(name).ok_or("未知的助手")?;
+    Ok((source, installer::config_path(source).ok_or("找不到用户目录")?))
 }
 
 #[tauri::command]
 fn hook_install(target: String) -> Result<(), String> {
-    let (t, path) = target_of(&target)?;
+    let (source, path) = source_of(&target)?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    installer::install_at(&path, t, &exe)
+    installer::install_at(&path, source, &exe)
 }
 
 #[tauri::command]
 fn hook_uninstall(target: String) -> Result<(), String> {
-    let (_, path) = target_of(&target)?;
+    let (_, path) = source_of(&target)?;
     installer::uninstall_at(&path)
+}
+
+/// 跳回会话所在的终端
+#[tauri::command]
+fn jump_to(state: State<App>, key: String) -> Result<String, String> {
+    let (terminal, cwd) = {
+        let hub = state.shared.hub();
+        let s = hub.session(&key).ok_or("会话已经不在了")?;
+        (s.terminal.clone(), s.cwd.clone())
+    };
+    jump::jump(terminal.as_ref(), &cwd)
+}
+
+/// 给某个推送渠道发一条测试消息
+#[tauri::command]
+async fn push_test(channel: push::Channel) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let msg = push::Message { title: "指挥台 · 测试推送".into(), body: "收到这条说明推送配置好了 🎉".into(), url: None, urgent: false };
+        push::send(&push::build(&channel, &msg)?)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn check_update() -> Result<update::UpdateInfo, String> {
+    tauri::async_runtime::spawn_blocking(|| update::check(env!("CARGO_PKG_VERSION"))).await.map_err(|e| e.to_string())?
+}
+
+/// 全局快捷键:按设置注册 / 取消
+fn apply_hotkeys(app: &AppHandle, on: bool) {
+    let gs = app.global_shortcut();
+    let _ = gs.unregister_all();
+    if !on {
+        return;
+    }
+    let mods = Modifiers::SUPER | Modifiers::ALT;
+    let mods = if cfg!(target_os = "macos") { mods } else { Modifiers::CONTROL | Modifiers::ALT };
+    for code in [Code::KeyA, Code::KeyD, Code::KeyV] {
+        // 和别的应用冲突时注册会失败,忽略即可
+        let _ = gs.register(Shortcut::new(Some(mods), code));
+    }
+}
+
+fn on_hotkey(app: &AppHandle, shortcut: &Shortcut) {
+    let state = app.state::<App>();
+    let oldest = state.shared.hub().oldest_pending();
+    match shortcut.key {
+        Code::KeyA => {
+            if let Some(id) = oldest {
+                state.shared.decide(id, Decision::Allow);
+            }
+        }
+        Code::KeyD => {
+            if let Some(id) = oldest {
+                state.shared.decide(id, Decision::Deny);
+            }
+        }
+        Code::KeyV => show_main(app),
+        _ => {}
+    }
 }
 
 #[tauri::command]
@@ -312,6 +386,24 @@ fn reveal(path: String) -> Result<(), String> {
     cmd.arg(&p).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
+/// 用系统浏览器打开链接(只允许 https,防止被拿去打开本机程序)
+#[tauri::command]
+fn open_url(url: String) -> Result<(), String> {
+    if !url.starts_with("https://") || url.contains(['\n', '\r', ' ', '"']) {
+        return Err("只能打开 https 链接".into());
+    }
+    let mut cmd = if cfg!(target_os = "macos") {
+        std::process::Command::new("open")
+    } else if cfg!(windows) {
+        let mut c = std::process::Command::new("rundll32");
+        c.arg("url.dll,FileProtocolHandler");
+        c
+    } else {
+        std::process::Command::new("xdg-open")
+    };
+    cmd.arg(&url).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
 fn show_main(app: &AppHandle) {
     #[cfg(target_os = "macos")]
     let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
@@ -357,6 +449,15 @@ pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show_main(app)))
         .plugin(tauri_plugin_notification::init())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, shortcut, event| {
+                    if event.state() == ShortcutState::Pressed {
+                        on_hotkey(app, shortcut);
+                    }
+                })
+                .build(),
+        )
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--background"])))
         .manage(Phone::default())
         .invoke_handler(tauri::generate_handler![
@@ -371,6 +472,10 @@ pub fn run() {
             hook_status,
             hook_install,
             hook_uninstall,
+            jump_to,
+            open_url,
+            push_test,
+            check_update,
             usage_report,
             save_image,
             reveal,
@@ -395,6 +500,7 @@ pub fn run() {
             app.manage(App { shared, settings_path, listen_error, scanner: Mutex::new(usage::Scanner::default()) });
             let state = app.state::<App>();
             apply_phone(app.handle(), &state, &settings);
+            apply_hotkeys(app.handle(), settings.hotkeys);
             pump(app.handle().clone(), rx);
             tray::build(app, show_main, quit)?;
             // 开机自启动时只待在菜单栏,不弹主窗口

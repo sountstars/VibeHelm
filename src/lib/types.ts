@@ -1,6 +1,15 @@
 // 和 Rust 端对应的数据类型
 
-export type Source = 'claude' | 'codex'
+export type Source = 'claude' | 'codex' | 'gemini' | 'qwen' | 'codebuddy' | 'factory'
+
+export const SOURCE_NAMES: Record<Source, string> = { claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini CLI', qwen: 'Qwen Code', codebuddy: 'CodeBuddy', factory: 'Factory' }
+
+export interface Terminal {
+  program: string
+  bundle: string
+  iterm: string
+  tmux: string
+}
 export type Phase = 'idle' | 'working' | 'waiting' | 'ended'
 
 export interface Session {
@@ -23,6 +32,7 @@ export interface Session {
   turnStartedAt: number | null
   tools: number
   turns: number
+  terminal: Terminal | null
 }
 
 export interface Pending {
@@ -33,6 +43,8 @@ export interface Pending {
   tool: string
   summary: string
   input: string
+  /** 「总是允许」会加的规则;null 表示助手没给建议,不显示这个按钮 */
+  always: string | null
   createdAt: number
   deadline: number
 }
@@ -74,6 +86,12 @@ export interface Settings {
   notifyDoneMinSecs: number
   notifyFailed: boolean
   hideDetails: boolean
+  push: PushChannel[]
+  pushWaiting: boolean
+  pushDone: boolean
+  pushFailed: boolean
+  hotkeys: boolean
+  checkUpdates: boolean
   phoneEnabled: boolean
   phonePort: number
   phoneToken: string
@@ -86,16 +104,54 @@ export interface Settings {
   /** 汇率:显示人民币时用 */
   cnyRate?: number
   currency?: 'usd' | 'cny'
+  /** 上次自动检查更新的时间 */
+  lastUpdateCheck?: number
+}
+
+export type PushKind = 'bark' | 'wecom' | 'feishu' | 'dingtalk' | 'telegram' | 'ntfy' | 'webhook'
+
+export interface PushChannel {
+  kind: PushKind
+  target: string
+  extra: string
+  enabled: boolean
+}
+
+export interface AgentStatus {
+  source: Source
+  name: string
+  installed: boolean
+  path: string
+  present: boolean
+  approval: boolean
+  stale: boolean
+}
+
+export interface LimitWindow {
+  usedPercent: number
+  windowMinutes: number
+  resetsAt: number
+}
+
+export interface Limits {
+  primary: LimitWindow | null
+  secondary: LimitWindow | null
+  plan: string
+  at: number
+}
+
+export interface UpdateInfo {
+  current: string
+  latest: string
+  newer: boolean
+  url: string
+  notes: string
 }
 
 export interface HookStatus {
   listening: boolean
   port: number
-  claudeInstalled: boolean
-  claudePath: string
-  codexInstalled: boolean
-  codexPath: string
-  codexStale: boolean
+  agents: AgentStatus[]
   exeTemporary: boolean
 }
 
@@ -118,6 +174,7 @@ export interface UsageReport {
   /** [桶, 来源, 模型, 项目, 会话, input, output, 缓存写5分钟, 缓存写1小时, 缓存读, 推理, 工具调用, 请求数] */
   rows: number[][]
   sessionInfo: SessionInfo[]
+  codexLimits: Limits | null
   files: number
   millis: number
 }

@@ -4,7 +4,7 @@ import '../styles/base.css'
 import './panel.css'
 import { listen } from '@tauri-apps/api/event'
 import { esc, money, tokens } from '../lib/format'
-import { applyTheme, errorText, ipc } from '../lib/ipc'
+import { applyTheme, errorText, ipc, type Decision } from '../lib/ipc'
 import { mergePrices } from '../lib/pricing'
 import type { Settings, Snapshot } from '../lib/types'
 import { askCard, doing, modelTag, patchChildren, sourceTag, tickTimers, toast, turnTimer } from '../lib/ui'
@@ -13,6 +13,8 @@ import { dayKey, summarize, tokenSum } from '../lib/usage'
 let snap: Snapshot = { version: 0, sessions: [], pending: [] }
 let settings: Settings | null = null
 let today = { cost: 0, tokens: 0 }
+/** Codex 订阅额度,有就显示在花费旁边 */
+let quota = ''
 let installed = true
 let usageAt = 0
 
@@ -32,7 +34,7 @@ function render() {
   const live = snap.sessions.filter((s) => s.phase !== 'ended')
   const ended = snap.sessions.filter((s) => s.phase === 'ended')
   const sessionRow = (s: Snapshot['sessions'][number]) => `
-    <button class="srow ${s.phase}" data-open="sessions" title="${esc(s.cwd)}" data-sig="${esc(JSON.stringify([s.key, s.phase, s.project, s.model, doing(s, hide), s.turnStartedAt]))}">
+    <button class="srow ${s.phase}" data-jump="${esc(s.key)}" title="点一下跳回它所在的终端 · ${esc(s.cwd)}" data-sig="${esc(JSON.stringify([s.key, s.phase, s.project, s.model, doing(s, hide), s.turnStartedAt]))}">
       <span class="dot ${s.phase}"></span>
       <span class="grow">
         <span class="row"><b class="ellipsis">${esc(s.project || '未知项目')}</b>${sourceTag(s.source)}${modelTag(s.model)}</span>
@@ -74,7 +76,7 @@ function render() {
       <span class="muted small">今天</span>
       <b class="grad num">${money(today.cost, money0)}</b>
       <span class="muted small num">${tokens(today.tokens)} tokens</span>
-      ${settings?.dailyBudget && today.cost > settings.dailyBudget ? '<span class="tag over">超出预算</span>' : ''}
+      ${settings?.dailyBudget && today.cost > settings.dailyBudget ? '<span class="tag over">超出预算</span>' : ''}${quota ? `<span class="tag">${quota}</span>` : ''}
     </div>
     <section class="list">${list}
     </section>
@@ -96,7 +98,7 @@ function patchHead(working: number, waiting: number, money0: { currency?: 'usd' 
   }
   const today0 = root.querySelector('.today')
   if (today0) {
-    today0.innerHTML = `<span class="muted small">今天</span><b class="grad num">${money(today.cost, money0)}</b><span class="muted small num">${tokens(today.tokens)} tokens</span>${settings?.dailyBudget && today.cost > settings.dailyBudget ? '<span class="tag over">超出预算</span>' : ''}`
+    today0.innerHTML = `<span class="muted small">今天</span><b class="grad num">${money(today.cost, money0)}</b><span class="muted small num">${tokens(today.tokens)} tokens</span>${settings?.dailyBudget && today.cost > settings.dailyBudget ? '<span class="tag over">超出预算</span>' : ''}${quota ? `<span class="tag">${quota}</span>` : ''}`
   }
 }
 
@@ -108,6 +110,8 @@ async function refreshUsage(force = false) {
     const day = dayKey(Date.now())
     const s = summarize(report, mergePrices(settings?.prices), (_, d) => d === day)
     today = { cost: s.total.cost, tokens: tokenSum(s.total) }
+    const w = report.codexLimits?.primary
+    quota = w ? `Codex 额度 ${w.usedPercent.toFixed(0)}%` : ''
     render()
   } catch {
     // 读不到记录文件就不显示花费
@@ -118,7 +122,7 @@ async function refreshAll() {
   try {
     ;[snap, settings] = await Promise.all([ipc.snapshot(), ipc.settings()])
     const st = await ipc.hookStatus()
-    installed = st.claudeInstalled || st.codexInstalled
+    installed = st.agents.some((a) => a.installed)
     applyTheme(settings.theme)
   } catch (e) {
     toast(errorText(e), 'error')
@@ -128,13 +132,16 @@ async function refreshAll() {
 }
 
 root.addEventListener('click', async (e) => {
-  const el = (e.target as HTMLElement).closest<HTMLElement>('[data-act],[data-open],[data-all],[data-quit]')
+  const el = (e.target as HTMLElement).closest<HTMLElement>('[data-act],[data-open],[data-all],[data-quit],[data-jump]')
   if (!el) return
   try {
     if (el.dataset.act) {
       el.closest('.ask')?.querySelectorAll('button').forEach((b) => ((b as HTMLButtonElement).disabled = true))
-      const ok = await ipc.decide(Number(el.dataset.id), el.dataset.act as 'allow' | 'deny' | 'pass')
+      const ok = await ipc.decide(Number(el.dataset.id), el.dataset.act as Decision)
       if (!ok) toast('这条已经处理过或已超时')
+    } else if (el.dataset.jump) {
+      await ipc.hidePanel()
+      await ipc.jumpTo(el.dataset.jump)
     } else if (el.dataset.all) {
       await ipc.decideAll('allow')
     } else if (el.dataset.open) {

@@ -3,7 +3,7 @@
 import { listen } from '@tauri-apps/api/event'
 import { applyTheme, ipc } from '../lib/ipc'
 import { mergePrices } from '../lib/pricing'
-import type { HookStatus, Notice, Price, Settings, Snapshot, UsageReport } from '../lib/types'
+import type { HookStatus, Notice, Price, Settings, Snapshot, UpdateInfo, UsageReport } from '../lib/types'
 
 export const store = {
   snap: { version: 0, sessions: [], pending: [] } as Snapshot,
@@ -17,9 +17,10 @@ export const store = {
   usageError: '',
   listenError: null as string | null,
   version: '',
+  update: null as UpdateInfo | null,
 }
 
-type Topic = 'hub' | 'settings' | 'hooks' | 'usage'
+type Topic = 'hub' | 'settings' | 'hooks' | 'usage' | 'update'
 const subs = new Set<(t: Topic) => void>()
 
 export function onChange(fn: (t: Topic) => void) {
@@ -91,4 +92,16 @@ export async function init(onNotice: (n: Notice) => void, onNavigate: (page: str
     if (e.payload.kind === 'done') void refreshUsage(store.usageDays || 30, true)
   })
   await listen<string>('navigate', (e) => onNavigate(e.payload))
+}
+
+/** 检查更新:force 为手动检查;自动检查每天最多一次 */
+export async function checkUpdate(force = false) {
+  const s = store.settings
+  if (!force && (!s?.checkUpdates || Date.now() - (s.lastUpdateCheck ?? 0) < 86_400_000)) return
+  try {
+    store.update = await ipc.checkUpdate()
+    emit('update')
+  } finally {
+    if (!force) await saveSettings({ lastUpdateCheck: Date.now() }).catch(() => undefined)
+  }
 }

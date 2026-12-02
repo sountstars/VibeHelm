@@ -10,12 +10,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde_json::{json, Value};
 
 use crate::http::{self, Request};
-use crate::hub::{Decision, Hub, Notice, Source};
+use crate::hub::{Decision, Hub, Notice, Source, Terminal};
 use crate::settings::Settings;
 
 pub const PORT: u16 = 47960;
 /// 钩子请求必须带这个头:浏览器跨站请求带不了自定义头,网页没法冒充助手
 pub const MARKER: &str = "X-VibeHelm";
+/// 钩子顺手带上的终端信息(TERM_PROGRAM 等),用来「跳回终端」
+pub const ENV_HEADER: &str = "X-VibeHelm-Env";
 
 /// 服务产生的变化,由外面决定怎么推给界面、要不要弹通知
 pub enum Update {
@@ -55,10 +57,15 @@ pub fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
-/// 给助手的审批答复;交回终端时返回 None(空响应 = 钩子没意见,助手照常弹确认)
-pub fn decision_body(decision: Decision) -> Option<String> {
+/// 给助手的审批答复;交回终端时返回 None(空响应 = 钩子没意见,助手照常弹确认)。
+/// 「总是允许」把助手自己给的 permission_suggestions 原样作为 updatedPermissions 交回去
+pub fn decision_body(decision: Decision, payload: &Value) -> Option<String> {
     let inner = match decision {
         Decision::Allow => json!({ "behavior": "allow" }),
+        Decision::AllowAlways => match payload.get("permission_suggestions").filter(|v| v.as_array().is_some_and(|a| !a.is_empty())) {
+            Some(s) => json!({ "behavior": "allow", "updatedPermissions": s }),
+            None => json!({ "behavior": "allow" }),
+        },
         Decision::Deny => json!({ "behavior": "deny", "message": "用户在指挥台 VibeHelm 拒绝了这次操作" }),
         Decision::Pass => return None,
     };
@@ -91,18 +98,33 @@ fn handle_hook(shared: &Shared, stream: &TcpStream, req: &Request) {
     let event = payload.get("hook_event_name").and_then(Value::as_str).unwrap_or("");
     let settings = shared.settings();
     let now = now_ms();
+    let terminal = req.header(ENV_HEADER).and_then(Terminal::parse);
     if event == "PermissionRequest" && settings.approvals {
         let timeout = u64::from(settings.approval_timeout_secs) * 1000;
-        let (id, rx, notice) = shared.hub().open_pending(source, &payload, now, timeout);
+        let (id, rx, notice) = {
+            let mut hub = shared.hub();
+            let opened = hub.open_pending(source, &payload, now, timeout);
+            if let Some(t) = terminal {
+                hub.set_terminal(source, &payload, t);
+            }
+            opened
+        };
         (shared.emit)(Update::Notice(notice));
         (shared.emit)(Update::Changed);
         let decision = wait_decision(shared, stream, id, rx, now + timeout);
-        return match decision_body(decision) {
+        return match decision_body(decision, &payload) {
             Some(body) => http::json(stream, 200, &body),
             None => http::respond(stream, 200, "text/plain", b""),
         };
     }
-    let notices = shared.hub().apply(source, &payload, now);
+    let notices = {
+        let mut hub = shared.hub();
+        let notices = hub.apply(source, &payload, now);
+        if let Some(t) = terminal {
+            hub.set_terminal(source, &payload, t);
+        }
+        notices
+    };
     for n in notices {
         (shared.emit)(Update::Notice(n));
     }
@@ -184,8 +206,12 @@ pub mod tests {
     }
 
     pub fn post(port: u16, source: Option<&str>, body: &str) -> (u16, String) {
+        post_with(port, source, "", body)
+    }
+
+    pub fn post_with(port: u16, source: Option<&str>, extra_headers: &str, body: &str) -> (u16, String) {
         let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
-        let marker = source.map(|v| format!("{MARKER}: {v}\r\n")).unwrap_or_default();
+        let marker = source.map(|v| format!("{MARKER}: {v}\r\n{extra_headers}")).unwrap_or_default();
         write!(s, "POST /hook HTTP/1.1\r\nHost: x\r\n{marker}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
         let mut out = String::new();
         s.read_to_string(&mut out).unwrap();
@@ -212,6 +238,17 @@ pub mod tests {
         assert_eq!((status, body.as_str()), (200, ""));
         assert_eq!(shared.hub().snapshot().sessions[0].project, "app");
         assert!(changes.load(Ordering::SeqCst) >= 1);
+    }
+
+    #[test]
+    fn records_terminal_from_header() {
+        let (shared, _, _) = test_shared(true);
+        let port = start_test(shared.clone());
+        let env = format!("{ENV_HEADER}: term=iTerm.app;bundle=com.googlecode.iterm2;iterm=w0t0p0:ID-1;tmux=\r\n");
+        post_with(port, Some("qwen"), &env, r#"{"hook_event_name":"UserPromptSubmit","session_id":"q","cwd":"/w/q"}"#);
+        let s = &shared.hub().snapshot().sessions[0];
+        assert_eq!(s.source, Source::Qwen);
+        assert_eq!(s.terminal.as_ref().map(|t| t.iterm.as_str()), Some("w0t0p0:ID-1"));
     }
 
     #[test]
@@ -284,7 +321,13 @@ pub mod tests {
 
     #[test]
     fn decision_bodies() {
-        assert_eq!(decision_body(Decision::Pass), None);
-        assert!(decision_body(Decision::Allow).unwrap().contains(r#""behavior":"allow""#));
+        let p = serde_json::json!({ "permission_suggestions": [{ "type": "addRules", "rules": [{ "toolName": "Bash", "ruleContent": "ls:*" }], "behavior": "allow", "destination": "localSettings" }] });
+        assert_eq!(decision_body(Decision::Pass, &p), None);
+        assert!(decision_body(Decision::Allow, &p).unwrap().contains(r#""behavior":"allow""#));
+        assert!(!decision_body(Decision::Allow, &p).unwrap().contains("updatedPermissions"));
+        let v: Value = serde_json::from_str(&decision_body(Decision::AllowAlways, &p).unwrap()).unwrap();
+        assert_eq!(v["hookSpecificOutput"]["decision"]["updatedPermissions"][0]["rules"][0]["ruleContent"], "ls:*");
+        // 没有建议时「总是允许」退化成普通允许
+        assert_eq!(decision_body(Decision::AllowAlways, &Value::Null), decision_body(Decision::Allow, &Value::Null));
     }
 }

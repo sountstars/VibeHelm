@@ -1,7 +1,7 @@
 // 会话页:待审批 + 实时会话卡片 + 最近的历史会话
 
 import { ago, esc, money, percent, tokens } from '../../lib/format'
-import { errorText, ipc } from '../../lib/ipc'
+import { errorText, ipc, type Decision } from '../../lib/ipc'
 import { contextWindow, priceFor } from '../../lib/pricing'
 import type { Session, SessionInfo } from '../../lib/types'
 import { askCard, doing, modelTag, patchChildren, phaseText, sourceTag, tickTimers, toast, turnTimer } from '../../lib/ui'
@@ -29,6 +29,14 @@ function todayTotals() {
   return summarize(store.usage, prices(), (_, d) => d === day).total
 }
 
+/** 会话跑在哪:「iTerm2 · tmux」之类,鼠标悬停在「跳回终端」上时显示 */
+function terminalLabel(s: Session): string {
+  const t = s.terminal
+  if (!t) return '还不知道它在哪个终端(下一次事件后就知道了)'
+  const names: Record<string, string> = { 'iTerm.app': 'iTerm2', Apple_Terminal: '终端', vscode: 'VS Code', WarpTerminal: 'Warp', ghostty: 'Ghostty', WezTerm: 'WezTerm' }
+  return [names[t.program] ?? (t.program || t.bundle), t.tmux ? `tmux ${t.tmux}` : ''].filter(Boolean).join(' · ')
+}
+
 function sessionCard(s: Session, now: number): string {
   const info = infoById.get(s.id)
   const usage = summary?.bySession.get(s.id)
@@ -37,7 +45,7 @@ function sessionCard(s: Session, now: number): string {
   const ctx = info?.context ?? 0
   const pct = percent(ctx, window)
   const priced = usage && priceFor(info?.model ?? model ?? '', prices())
-  const sig = JSON.stringify([s.key, s.phase, s.project, model, doing(s, hide()), s.turnStartedAt, s.tools, s.turns, ctx, usage?.cost ?? 0, s.title, Math.floor((now - s.updatedAt) / 60_000)])
+  const sig = JSON.stringify([s.terminal?.program, s.key, s.phase, s.project, model, doing(s, hide()), s.turnStartedAt, s.tools, s.turns, ctx, usage?.cost ?? 0, s.title, Math.floor((now - s.updatedAt) / 60_000)])
   return `
     <article class="scard ${s.phase}" data-sig="${esc(sig)}">
       <div class="row between">
@@ -64,6 +72,7 @@ function sessionCard(s: Session, now: number): string {
           : ''
       }
       <div class="acts">
+        <button class="btn ghost small" data-jump="${esc(s.key)}" title="${esc(terminalLabel(s))}">跳回终端</button>
         ${s.cwd ? `<button class="btn ghost small" data-reveal="${esc(s.cwd)}">打开目录</button>` : ''}
         <button class="btn ghost small" data-copy="${esc(resumeCommand(s.source, s.id))}">复制恢复命令</button>
       </div>
@@ -99,7 +108,7 @@ function historyRows(now: number): string {
 
 function onboarding(): string {
   const h = store.hooks
-  if (!h || h.claudeInstalled || h.codexInstalled) return ''
+  if (!h || h.agents.some((a) => a.installed)) return ''
   return `
     <section class="hero-card">
       <div>
@@ -179,10 +188,11 @@ export const sessionsPage: Page = {
   async click(el) {
     if (el.dataset.act) {
       el.closest('.ask')?.querySelectorAll('button').forEach((b) => ((b as HTMLButtonElement).disabled = true))
-      const ok = await ipc.decide(Number(el.dataset.id), el.dataset.act as 'allow' | 'deny' | 'pass')
+      const ok = await ipc.decide(Number(el.dataset.id), el.dataset.act as Decision)
       if (!ok) toast('这条已经处理过或已超时')
       return
     }
+    if (el.dataset.jump) return toast(await ipc.jumpTo(el.dataset.jump))
     if (el.dataset.reveal) return ipc.reveal(el.dataset.reveal).catch((e) => toast(errorText(e), 'error'))
     if (el.dataset.copy) {
       await navigator.clipboard.writeText(el.dataset.copy)

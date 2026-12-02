@@ -28,6 +28,15 @@ pub struct Settings {
     pub notify_failed: bool,
     /// 隐私:通知和手机网页里不显示命令、提示词等具体内容
     pub hide_details: bool,
+    /// 手机推送渠道
+    pub push: Vec<crate::push::Channel>,
+    pub push_waiting: bool,
+    pub push_done: bool,
+    pub push_failed: bool,
+    /// 全局快捷键:⌥⌘A 允许 / ⌥⌘D 拒绝最早的一条审批,⌥⌘V 打开主窗口
+    pub hotkeys: bool,
+    /// 启动时检查有没有新版本
+    pub check_updates: bool,
     /// 手机审批:在局域网开一个网页
     pub phone_enabled: bool,
     pub phone_port: u16,
@@ -47,6 +56,12 @@ impl Default for Settings {
             notify_done_min_secs: 20,
             notify_failed: true,
             hide_details: false,
+            push: Vec::new(),
+            push_waiting: true,
+            push_done: false,
+            push_failed: true,
+            hotkeys: true,
+            check_updates: true,
             phone_enabled: false,
             phone_port: 47961,
             phone_token: String::new(),

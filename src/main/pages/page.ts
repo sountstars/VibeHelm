@@ -6,7 +6,7 @@ export interface Page {
   /** 侧栏图标的 SVG path */
   icon: string
   render(root: HTMLElement): void
-  update?(root: HTMLElement, topic: 'hub' | 'settings' | 'hooks' | 'usage'): void
+  update?(root: HTMLElement, topic: 'hub' | 'settings' | 'hooks' | 'usage' | 'update'): void
   click?(el: HTMLElement, root: HTMLElement): unknown
   change?(el: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement, root: HTMLElement): unknown
   /** 离开页面时清理定时器等 */

@@ -2,9 +2,9 @@
 
 import { disable, enable, isEnabled } from '@tauri-apps/plugin-autostart'
 import { esc } from '../../lib/format'
-import { errorText } from '../../lib/ipc'
+import { errorText, ipc } from '../../lib/ipc'
 import { DEFAULT_PRICES, mergePrices } from '../../lib/pricing'
-import type { Price, Settings } from '../../lib/types'
+import type { Price, PushChannel, PushKind, Settings } from '../../lib/types'
 import { toast } from '../../lib/ui'
 import { saveSettings, store } from '../store'
 import type { Page } from './page'
@@ -12,6 +12,36 @@ import type { Page } from './page'
 let autostart: boolean | null = null
 
 const sw = (key: keyof Settings, on: boolean | undefined) => `<input type="checkbox" class="switch" data-key="${key}" ${on ? 'checked' : ''} />`
+
+const PUSH_KINDS: [PushKind, string, string][] = [
+  ['bark', 'Bark(iPhone)', 'Bark App 里复制的链接,形如 https://api.day.app/你的key'],
+  ['wecom', '企业微信机器人', '群机器人的 webhook 地址'],
+  ['feishu', '飞书机器人', '群机器人的 webhook 地址'],
+  ['dingtalk', '钉钉机器人', 'webhook 地址;机器人安全设置里加关键词「指挥台」'],
+  ['telegram', 'Telegram', '机器人 token(找 @BotFather 创建)'],
+  ['ntfy', 'ntfy', '主题地址,形如 https://ntfy.sh/你的主题'],
+  ['webhook', '自定义 webhook', '会 POST 一段 JSON:title、body、url、urgent'],
+]
+
+const isMac = navigator.userAgent.includes('Mac')
+const HOTKEY = isMac ? '⌥⌘' : 'Ctrl+Alt+'
+
+function pushRows(list: PushChannel[]): string {
+  if (!list.length) return '<p class="small muted">还没有推送渠道。添加一个,出门在外也能收到「Claude 等你确认」。</p>'
+  return list
+    .map((c, i) => {
+      const hint = PUSH_KINDS.find(([k]) => k === c.kind)?.[2] ?? ''
+      return `<div class="push-row">
+        <select data-push="${i}" data-field="kind">${PUSH_KINDS.map(([k, label]) => `<option value="${k}" ${c.kind === k ? 'selected' : ''}>${label}</option>`).join('')}</select>
+        <input data-push="${i}" data-field="target" value="${esc(c.target)}" placeholder="${esc(hint)}" spellcheck="false" />
+        ${c.kind === 'telegram' ? `<input class="chat" data-push="${i}" data-field="extra" value="${esc(c.extra)}" placeholder="chat_id" spellcheck="false" />` : ''}
+        <input type="checkbox" class="switch" data-push="${i}" data-field="enabled" ${c.enabled ? 'checked' : ''} title="启用" />
+        <button class="btn small" data-push-test="${i}">测试</button>
+        <button class="btn ghost small" data-push-del="${i}" title="删除">✕</button>
+      </div>`
+    })
+    .join('')
+}
 
 function priceRows(list: Price[]): string {
   const cell = (i: number, k: keyof Price, v: unknown, w = '') => `<input ${w} data-price="${i}" data-field="${k}" value="${esc(v ?? '')}" ${k === 'match' ? 'spellcheck="false"' : 'type="number" min="0" step="0.01"'} />`
@@ -57,6 +87,18 @@ export const settingsPage: Page = {
         <label class="field"><span>出错了(限流、网络错误)</span>${sw('notifyFailed', s.notifyFailed)}</label>
       </section>
       <section class="card form">
+        <div class="row between"><h3>手机推送</h3><button class="btn small" data-push-add>添加渠道</button></div>
+        <p class="small muted">不开着手机网页也能收到提醒。开了「手机审批」时,「等你确认」的推送里会带上审批链接,点开就能批。</p>
+        <div class="push-list">${pushRows(s.push ?? [])}</div>
+        <label class="field"><span>推送「等你确认」</span>${sw('pushWaiting', s.pushWaiting)}</label>
+        <label class="field"><span>推送「干完了」<br /><em class="small muted">同样遵守上面「只通知跑了多久以上」的设置</em></span>${sw('pushDone', s.pushDone)}</label>
+        <label class="field"><span>推送「出错了」</span>${sw('pushFailed', s.pushFailed)}</label>
+      </section>
+      <section class="card form">
+        <h3>快捷键</h3>
+        <label class="field"><span>全局快捷键<br /><em class="small muted"><span class="mono">${HOTKEY}A</span> 允许最早的一条审批 · <span class="mono">${HOTKEY}D</span> 拒绝 · <span class="mono">${HOTKEY}V</span> 打开指挥台</em></span>${sw('hotkeys', s.hotkeys)}</label>
+      </section>
+      <section class="card form">
         <h3>隐私</h3>
         <label class="field"><span>隐藏具体内容<br /><em class="small muted">通知、面板和手机网页里不显示命令、文件路径和提示词,适合投屏或开会时</em></span>${sw('hideDetails', s.hideDetails)}</label>
       </section>
@@ -66,6 +108,7 @@ export const settingsPage: Page = {
         <label class="field"><span>金额显示</span><select data-key="currency">${opt('usd', '美元 $', s.currency ?? 'usd')}${opt('cny', '人民币 ¥', s.currency)}</select></label>
         ${s.currency === 'cny' ? `<label class="field"><span>汇率(1 美元 =)</span><input type="number" min="1" max="20" step="0.01" data-key="cnyRate" data-num value="${s.cnyRate ?? 7.2}" /></label>` : ''}
         <label class="field"><span>每日预算(美元)<br /><em class="small muted">超出后面板上会标红提醒;0 表示不设</em></span><input type="number" min="0" step="1" data-key="dailyBudget" data-num value="${s.dailyBudget ?? 0}" /></label>
+        <label class="field"><span>自动检查更新<br /><em class="small muted">每天最多问一次 GitHub,有新版本时在侧栏提示</em></span>${sw('checkUpdates', s.checkUpdates)}</label>
         <label class="field"><span>开机自动启动<br /><em class="small muted">启动后只待在菜单栏,不弹窗口</em></span><input type="checkbox" class="switch" data-autostart ${autostart ? 'checked' : ''} /></label>
       </section>
       <section class="card form">
@@ -87,6 +130,18 @@ export const settingsPage: Page = {
         await (on ? enable() : disable())
         autostart = on
         toast(on ? '已设为开机启动' : '已取消开机启动')
+        return
+      }
+      if (el.dataset.push !== undefined) {
+        const list = (store.settings?.push ?? []).map((c) => ({ ...c }))
+        const row = list[Number(el.dataset.push)]
+        if (!row) return
+        const field = el.dataset.field as keyof PushChannel
+        if (field === 'enabled') row.enabled = (el as HTMLInputElement).checked
+        else if (field === 'kind') row.kind = el.value as PushKind
+        else row[field] = el.value.trim()
+        await saveSettings({ push: list })
+        if (field === 'kind') this.render(root)
         return
       }
       if (el.dataset.price !== undefined) {
@@ -119,7 +174,27 @@ export const settingsPage: Page = {
   },
   async click(el, root) {
     try {
-      if (el.hasAttribute('data-add-price')) {
+      if (el.hasAttribute('data-push-add')) {
+        await saveSettings({ push: [...(store.settings?.push ?? []), { kind: 'bark', target: '', extra: '', enabled: true }] })
+        this.render(root)
+      } else if (el.dataset.pushDel !== undefined) {
+        const list = [...(store.settings?.push ?? [])]
+        list.splice(Number(el.dataset.pushDel), 1)
+        await saveSettings({ push: list })
+        this.render(root)
+      } else if (el.dataset.pushTest !== undefined) {
+        const ch = store.settings?.push?.[Number(el.dataset.pushTest)]
+        if (!ch?.target) return toast('先填好推送地址', 'error')
+        el.setAttribute('disabled', '')
+        el.textContent = '发送中…'
+        try {
+          await ipc.pushTest(ch)
+          toast('测试推送已发出,看看手机')
+        } finally {
+          el.removeAttribute('disabled')
+          el.textContent = '测试'
+        }
+      } else if (el.hasAttribute('data-add-price')) {
         await saveSettings({ prices: [...currentPrices(), { match: 'gpt-5', input: 0, output: 0 }] })
         this.render(root)
       } else if (el.dataset.delPrice !== undefined) {

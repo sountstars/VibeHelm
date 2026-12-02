@@ -1,7 +1,8 @@
 // 用量页:按天的花费柱状图 + 按模型 / 项目 / 助手的拆分
 
 import { esc, modelLabel, money, percent, tokens } from '../../lib/format'
-import { dayKey, lastDays, ranked, streak, summarize, tokenSum, type Summary, type Totals } from '../../lib/usage'
+import { dayKey, lastDays, ranked, recent, streak, summarize, tokenSum, type Summary, type Totals } from '../../lib/usage'
+import type { LimitWindow, UsageReport } from '../../lib/types'
 import { moneyOpts, prices, refreshUsage, store } from '../store'
 import type { Page } from './page'
 
@@ -66,6 +67,46 @@ function breakdown(title: string, rows: [string, Totals][], total: Totals, label
     </section>`
 }
 
+function resetText(at: number): string {
+  if (!at) return ''
+  const mins = Math.round((at - Date.now()) / 60_000)
+  if (mins <= 0) return '已重置'
+  if (mins < 60) return `${mins} 分钟后重置`
+  if (mins < 48 * 60) return `${Math.floor(mins / 60)} 小时 ${mins % 60} 分后重置`
+  return `${Math.round(mins / 1440)} 天后重置`
+}
+
+function windowName(w: LimitWindow): string {
+  if (w.windowMinutes === 300) return '5 小时额度'
+  if (w.windowMinutes === 10_080) return '每周额度'
+  if (w.windowMinutes >= 1440) return `${Math.round(w.windowMinutes / 1440)} 天额度`
+  return w.windowMinutes ? `${Math.round(w.windowMinutes / 60)} 小时额度` : '额度'
+}
+
+/** 额度卡片:Codex 有订阅额度就显示进度;Claude 记录里没有额度,显示近 5 小时 / 7 天用了多少 */
+export function quotaCard(report: UsageReport): string {
+  const p = prices()
+  const c5 = recent(report, p, 5 * 3600_000, 'claude')
+  const c7 = recent(report, p, 7 * 86_400_000, 'claude')
+  const limits = report.codexLimits
+  const bar = (w: LimitWindow) => `
+    <div class="bar-row">
+      <div class="row between"><span>Codex ${windowName(w)}</span><span class="num small">${w.usedPercent.toFixed(0)}% · <span class="muted">${resetText(w.resetsAt)}</span></span></div>
+      <div class="track"><span class="${w.usedPercent >= 80 ? 'hot' : ''}" style="width:${Math.min(100, Math.max(1, w.usedPercent)).toFixed(1)}%"></span></div>
+    </div>`
+  return `
+    <section class="card quota">
+      <h3>额度</h3>
+      <div class="bars">
+        <div class="row between"><span>Claude 近 5 小时</span><span class="num small">${tokens(tokenSum(c5))} tokens · ${money(c5.cost, moneyOpts())}</span></div>
+        <div class="row between"><span>Claude 近 7 天</span><span class="num small">${tokens(tokenSum(c7))} tokens · ${money(c7.cost, moneyOpts())}</span></div>
+        ${limits?.primary ? bar(limits.primary) : ''}
+        ${limits?.secondary ? bar(limits.secondary) : ''}
+      </div>
+      <p class="small faint">${limits ? `Codex 额度来自它最近一次记录(${new Date(limits.at).toLocaleString()})。` : ''}Claude Code 的本地记录里没有订阅额度,这里显示的是同一时间段的用量,方便对照 5 小时 / 每周限额。</p>
+    </section>`
+}
+
 export const usagePage: Page = {
   id: 'usage',
   title: '用量',
@@ -96,6 +137,7 @@ export const usagePage: Page = {
       ${range > 1 ? chart(s, days) : ''}
       ${unpricedNote}
       <div class="grid2">
+        ${quotaCard(store.usage)}
         ${breakdown('按模型', ranked(s.byModel), t, (k) => modelLabel(k) || k)}
         ${breakdown('按项目', ranked(s.byProject), t, (k) => k)}
         ${breakdown('按助手', ranked(s.bySource) as [string, Totals][], t, (k) => (k === 'codex' ? 'Codex' : 'Claude Code'))}

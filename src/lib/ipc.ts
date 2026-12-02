@@ -1,11 +1,13 @@
 // 调 Rust 命令的薄封装,统一类型
 
 import { invoke } from '@tauri-apps/api/core'
-import type { HookStatus, PhoneInfo, Settings, Snapshot, UsageReport } from './types'
+import type { HookStatus, PhoneInfo, PushChannel, Settings, Snapshot, Source, UpdateInfo, UsageReport } from './types'
+
+export type Decision = 'allow' | 'always' | 'deny' | 'pass'
 
 export const ipc = {
   snapshot: () => invoke<Snapshot>('snapshot'),
-  decide: (id: number, decision: 'allow' | 'deny' | 'pass') => invoke<boolean>('decide', { id, decision }),
+  decide: (id: number, decision: Decision) => invoke<boolean>('decide', { id, decision }),
   decideAll: (decision: 'allow' | 'deny' | 'pass') => invoke<number>('decide_all', { decision }),
   clearSessions: () => invoke<void>('clear_sessions'),
   settings: () => invoke<Settings>('settings_get'),
@@ -13,8 +15,12 @@ export const ipc = {
   phoneInfo: () => invoke<PhoneInfo>('phone_info'),
   phoneResetToken: () => invoke<Settings>('phone_reset_token'),
   hookStatus: () => invoke<HookStatus>('hook_status'),
-  hookInstall: (target: 'claude' | 'codex') => invoke<void>('hook_install', { target }),
-  hookUninstall: (target: 'claude' | 'codex') => invoke<void>('hook_uninstall', { target }),
+  hookInstall: (target: Source) => invoke<void>('hook_install', { target }),
+  hookUninstall: (target: Source) => invoke<void>('hook_uninstall', { target }),
+  jumpTo: (key: string) => invoke<string>('jump_to', { key }),
+  pushTest: (channel: PushChannel) => invoke<void>('push_test', { channel }),
+  checkUpdate: () => invoke<UpdateInfo>('check_update'),
+  openUrl: (url: string) => invoke<void>('open_url', { url }),
   usage: (days: number) => invoke<UsageReport>('usage_report', { days }),
   saveImage: (name: string, data: string) => invoke<string>('save_image', { name, data }),
   reveal: (path: string) => invoke<void>('reveal', { path }),

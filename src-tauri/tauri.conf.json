@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "VibeHelm",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "identifier": "io.github.sountstars.vibehelm",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -50,7 +50,7 @@
     "targets": "all",
     "category": "DeveloperTool",
     "shortDescription": "盯住所有 AI 编程助手会话的菜单栏指挥台",
-    "longDescription": "指挥台 VibeHelm:一个菜单栏就盯住所有 Claude Code / Codex 会话 —— 谁在干活、谁在等你确认、花了多少钱;在面板或手机上一键允许 / 拒绝;每日战报一键生成。",
+    "longDescription": "指挥台 VibeHelm:一个菜单栏就盯住所有 AI 编程助手(Claude Code、Codex、Gemini CLI、Qwen Code、CodeBuddy、Factory)—— 谁在干活、谁在等你确认、花了多少钱;在面板、快捷键或手机上一键允许 / 拒绝;手机推送、跳回终端、每日战报。",
     "copyright": "MIT License",
     "icon": [
       "icons/32x32.png",

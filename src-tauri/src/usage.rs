@@ -68,8 +68,48 @@ pub struct SessionInfo {
     pub window: u64,
 }
 
+/// Codex 订阅额度的一个窗口(5 小时 / 每周)
+#[derive(Clone, Serialize, Debug, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct LimitWindow {
+    pub used_percent: f64,
+    pub window_minutes: u64,
+    /// 重置时间(毫秒时间戳);没给为 0
+    pub resets_at: u64,
+}
+
+#[derive(Clone, Serialize, Debug, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Limits {
+    pub primary: Option<LimitWindow>,
+    pub secondary: Option<LimitWindow>,
+    pub plan: String,
+    /// 这份额度信息是什么时候记录的
+    pub at: u64,
+}
+
+/// Codex token_count 事件里的 rate_limits;字段名兼容新旧版本(resets_at 秒 / resets_in_seconds)
+fn parse_limits(v: &Value, ts: u64) -> Option<Limits> {
+    let window = |w: &Value| -> Option<LimitWindow> {
+        let used = w.get("used_percent")?.as_f64()?;
+        let resets_at = match (w.get("resets_at").and_then(Value::as_u64), w.get("resets_in_seconds").and_then(Value::as_u64)) {
+            (Some(at), _) => at * 1000,
+            (None, Some(secs)) => ts + secs * 1000,
+            _ => 0,
+        };
+        Some(LimitWindow { used_percent: used, window_minutes: u(w, &["window_minutes"]), resets_at })
+    };
+    let primary = v.get("primary").and_then(window);
+    let secondary = v.get("secondary").and_then(window);
+    if primary.is_none() && secondary.is_none() {
+        return None;
+    }
+    Some(Limits { primary, secondary, plan: s(v, "plan_type").to_string(), at: ts })
+}
+
 #[derive(Default)]
 struct FileState {
+    limits: Option<Limits>,
     offset: u64,
     /// Claude:同一条回复会拆成多行写入,按 消息 id + 请求 id 去重
     seen: HashSet<String>,
@@ -225,8 +265,13 @@ impl FileState {
                 }
             }
             ("event_msg", "token_count") => {
-                let Some(info) = p.get("info").filter(|i| !i.is_null()) else { return };
                 let Some(ts) = ts else { return };
+                if let Some(l) = p.get("rate_limits").and_then(|r| parse_limits(r, ts)) {
+                    if self.limits.as_ref().is_none_or(|old| old.at <= ts) {
+                        self.limits = Some(l);
+                    }
+                }
+                let Some(info) = p.get("info").filter(|i| !i.is_null()) else { return };
                 let t = info.get("total_token_usage").cloned().unwrap_or(Value::Null);
                 // OpenAI 的 input 包含缓存命中部分,拆开记
                 let cached = u(&t, &["cached_input_tokens"]);
@@ -301,6 +346,8 @@ pub struct Report {
     /// [桶, 来源(0=claude 1=codex), 模型, 项目, 会话, input, output, 缓存写5分钟, 缓存写1小时, 缓存读, 推理, 工具调用, 请求数]
     pub rows: Vec<[u64; 13]>,
     pub session_info: Vec<SessionInfo>,
+    /// Codex 订阅额度(最近一次记录);API Key 方式登录时没有
+    pub codex_limits: Option<Limits>,
     pub files: usize,
     pub millis: u64,
 }
@@ -332,9 +379,10 @@ impl Scanner {
                 continue;
             }
             let line = String::from_utf8_lossy(&buf);
+            // 只认得 Claude Code 和 Codex 的记录格式;其它助手只做实时状态,不统计用量
             match source {
-                Source::Claude => state.claude_line(&line),
                 Source::Codex => state.codex_line(&line),
+                _ => state.claude_line(&line),
             }
         }
     }
@@ -402,9 +450,10 @@ impl Scanner {
             })
             .collect();
         rows.sort_unstable();
+        let codex_limits = self.files.values().filter_map(|(_, st)| st.limits.clone()).max_by_key(|l| l.at);
         let mut session_info: Vec<SessionInfo> = sessions.into_values().collect();
         session_info.sort_by_key(|i| std::cmp::Reverse(i.last_ms));
-        Report { models, projects, sessions: session_ids, rows, session_info, files: paths.len(), millis: started.elapsed().as_millis() as u64 }
+        Report { models, projects, sessions: session_ids, rows, session_info, codex_limits, files: paths.len(), millis: started.elapsed().as_millis() as u64 }
     }
 }
 
@@ -509,6 +558,7 @@ mod tests {
             tc("2026-12-01T09:00:07Z", 1000, 800, 100),
             r#"{"timestamp":"2026-12-01T09:00:08Z","type":"response_item","payload":{"type":"function_call","name":"shell"}}"#.to_string(),
             tc("2026-12-01T09:00:09Z", 1500, 1100, 160),
+            r#"{"timestamp":"2026-12-01T09:00:10Z","type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":{"primary":{"used_percent":42.5,"window_minutes":300,"resets_in_seconds":3600},"secondary":{"used_percent":12.0,"window_minutes":10080,"resets_at":1796200000},"plan_type":"plus"}}}"#.to_string(),
         ];
         fs::write(day.join("rollout-x.jsonl"), lines.join("\n") + "\n").unwrap();
         let mut sc = Scanner::default();
@@ -519,6 +569,11 @@ mod tests {
         assert_eq!(r.rows[0][1], 1, "来源是 codex");
         let info = &r.session_info[0];
         assert_eq!((info.session.as_str(), info.project.as_str(), info.context, info.window), ("C1", "cli", 1500, 258_400));
+        let l = r.codex_limits.as_ref().expect("没读到额度");
+        let at = parse_time("2026-12-01T09:00:10Z").unwrap();
+        assert_eq!(l.primary, Some(LimitWindow { used_percent: 42.5, window_minutes: 300, resets_at: at + 3_600_000 }));
+        assert_eq!(l.secondary.as_ref().map(|w| w.resets_at), Some(1_796_200_000_000));
+        assert_eq!(l.plan, "plus");
         let _ = fs::remove_dir_all(root);
     }
 

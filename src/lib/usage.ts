@@ -108,3 +108,10 @@ export function streak(byDay: Map<string, Totals>, now = Date.now()): number {
   }
   return n
 }
+
+/** 最近一段时间(毫秒)里某个来源的用量:按半小时桶,桶的开始时间落在窗口里就算 */
+export function recent(report: UsageReport, prices: Price[], ms: number, source: 'claude' | 'codex', now = Date.now()): Totals {
+  const since = now - ms
+  const want = source === 'codex' ? 1 : 0
+  return summarize(report, prices, (row) => row[1] === want && row[0] * BUCKET_MS >= since - BUCKET_MS + 1).total
+}

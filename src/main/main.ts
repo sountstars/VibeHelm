@@ -3,7 +3,7 @@
 import '../styles/base.css'
 import './main.css'
 import { esc } from '../lib/format'
-import { errorText } from '../lib/ipc'
+import { errorText, ipc } from '../lib/ipc'
 import type { Notice } from '../lib/types'
 import { tickTimers, toast } from '../lib/ui'
 import { aboutPage } from './pages/about'
@@ -14,7 +14,7 @@ import { reportPage } from './pages/report'
 import { sessionsPage } from './pages/sessions'
 import { settingsPage } from './pages/settings'
 import { usagePage } from './pages/usage'
-import { init, onChange, store } from './store'
+import { checkUpdate, init, onChange, store } from './store'
 
 const PAGES: Page[] = [sessionsPage, usagePage, reportPage, phonePage, connectPage, settingsPage, aboutPage]
 
@@ -46,11 +46,12 @@ function updateSide() {
   const foot = app.querySelector('#side-foot')
   if (foot) {
     const live = store.snap.sessions.filter((s) => s.phase === 'working' || s.phase === 'waiting').length
-    foot.innerHTML = store.listenError
+    const upd = store.update?.newer ? `<button class="update-chip" data-nav="about">✨ 新版本 ${esc(store.update.latest)}</button>` : ''
+    foot.innerHTML = upd + (store.listenError
       ? '<span class="bad-text">● 端口被占用</span>'
-      : h && !h.claudeInstalled && !h.codexInstalled
+      : h && !h.agents.some((a) => a.installed)
         ? '<span>○ 还没接入助手</span>'
-        : `<span class="ok-text">●</span> ${live ? `${live} 个会话在跑` : '待命中'}`
+        : `<span class="ok-text">●</span> ${live ? `${live} 个会话在跑` : '待命中'}`)
   }
 }
 
@@ -76,6 +77,12 @@ function onNotice(n: Notice) {
 function bind() {
   app.addEventListener('click', async (e) => {
     const target = e.target as HTMLElement
+    // 外部链接:窗口里点了没反应,交给系统浏览器
+    const link = target.closest<HTMLAnchorElement>('a[href^="https://"]')
+    if (link) {
+      e.preventDefault()
+      return ipc.openUrl(link.href).catch((err) => toast(errorText(err), 'error'))
+    }
     const nav = target.closest<HTMLButtonElement>('.nav')
     if (nav?.dataset.page) return go(nav.dataset.page)
     const jump = target.closest<HTMLElement>('[data-nav]')
@@ -111,6 +118,8 @@ async function main() {
     current.update?.(document.getElementById('page')!, topic)
   })
   go('sessions')
+  // 自动检查更新:失败(没网、被墙)就算了,不打扰
+  void checkUpdate().catch(() => undefined)
   setInterval(() => tickTimers(document.getElementById('page')!, Date.now()), 1000)
 }
 

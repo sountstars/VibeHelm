@@ -2,16 +2,20 @@
 
 <h1 align="center">VibeHelm 指挥台</h1>
 
-<p align="center"><b>One menu bar icon for all your Claude Code / Codex sessions.</b><br />Who's working, who's waiting for your approval, and what it all costs — at a glance. Approve from the panel or your phone.</p>
+<p align="center"><b>One menu bar icon for all your AI coding agents — Claude Code, Codex, Gemini CLI, Qwen Code, CodeBuddy and Factory.</b><br />Who's working, who's waiting for your approval, and what it all costs — at a glance. Approve from the panel or your phone.</p>
 
 <p align="center"><a href="README.md">简体中文</a> | English</p>
 
-<p align="center"><img src="docs/images/sessions-dark.png" width="760" alt="Sessions" /></p>
+<p align="center"><img src="docs/images/demo.gif" width="300" alt="Demo" />&nbsp;&nbsp;<img src="docs/images/sessions-dark.png" width="560" alt="Sessions" /></p>
 
 ## Features
 
 - **Live sessions**: a menu bar icon that changes when agents are working or waiting for you; per-session cards with project, model, current tool and command, turn timer, tool count, **context window usage**, tokens and cost
-- **One-click approvals**: allow / deny permission requests from the panel instead of switching terminals; hand back to the terminal any time, or automatically after a timeout
+- **One-click approvals**: allow / deny permission requests from the panel instead of switching terminals; **always allow** using the agent's own rule suggestion; hand back to the terminal any time, or automatically after a timeout; **global hotkeys** (`⌥⌘A` allow, `⌥⌘D` deny, `⌥⌘V` open)
+- **Jump back to the terminal**: the exact iTerm2 tab or tmux pane, the right VS Code / Cursor window, or Terminal / Warp / Ghostty
+- **Phone push**: Bark, WeCom, Feishu, DingTalk, Telegram, ntfy or any webhook — with an approval link
+- **Quota**: Codex 5-hour / weekly limits with reset times; Claude usage over the last 5 hours / 7 days
+- **Six agents**: Claude Code, Codex, Qwen Code, CodeBuddy and Factory (with approvals), Gemini CLI (status only)
 - **Phone approvals, no app needed**: scan a QR code and approve from your phone's browser on the same Wi-Fi (random token, rotate any time)
 - **Usage and cost**: reads the session logs Claude Code and Codex already write locally — no API key, no network. Daily chart, breakdown by model / project / agent, 5-minute vs 1-hour cache write pricing, editable price table, daily budget
 - **Daily report card**: a shareable image of today's spend, tokens, activity timeline and top projects (project names can be hidden)
@@ -58,4 +62,4 @@ VibeHelm is free and open source, and will stay that way. If it saves you some t
 
 ## License
 
-[MIT](LICENSE). Claude and Claude Code are trademarks of Anthropic; Codex is a trademark of OpenAI. VibeHelm is an independent third-party tool and is not affiliated with them.
+[MIT](LICENSE). Claude and Claude Code are trademarks of Anthropic; Codex is a trademark of OpenAI, Gemini of Google, Qwen of Alibaba and CodeBuddy of Tencent. VibeHelm is an independent third-party tool and is not affiliated with them.

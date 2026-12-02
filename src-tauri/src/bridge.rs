@@ -7,7 +7,13 @@ use std::net::{SocketAddr, TcpStream};
 use std::time::Duration;
 
 use crate::http::MAX_BODY;
-use crate::server::{MARKER, PORT};
+use crate::server::{ENV_HEADER, MARKER, PORT};
+
+/// 当前终端的信息(和 curl 钩子带的格式一样),用来「跳回终端」;去掉换行,免得拼坏请求头
+fn terminal_env() -> String {
+    let get = |k: &str| std::env::var(k).unwrap_or_default().replace(['\r', '\n', ';'], " ");
+    format!("term={};bundle={};iterm={};tmux={}", get("TERM_PROGRAM"), get("__CFBundleIdentifier"), get("ITERM_SESSION_ID"), get("TMUX_PANE"))
+}
 
 /// 转发一条事件,返回指挥台的响应正文;任何失败都返回 None
 pub fn forward(port: u16, source: &str, body: &[u8]) -> Option<String> {
@@ -18,7 +24,11 @@ pub fn forward(port: u16, source: &str, body: &[u8]) -> Option<String> {
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(1)).ok()?;
     stream.set_read_timeout(Some(read_timeout)).ok()?;
     stream.set_write_timeout(Some(Duration::from_secs(5))).ok()?;
-    let head = format!("POST /hook HTTP/1.1\r\nHost: 127.0.0.1\r\n{MARKER}: {source}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+    let head = format!(
+        "POST /hook HTTP/1.1\r\nHost: 127.0.0.1\r\n{MARKER}: {source}\r\n{ENV_HEADER}: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        terminal_env(),
+        body.len()
+    );
     stream.write_all(head.as_bytes()).ok()?;
     stream.write_all(body).ok()?;
     let mut raw = Vec::new();
