@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="color-scheme" content="light dark" />
+<meta name="theme-color" content="#0b1220" />
+<title>指挥台 · 手机审批</title>
+<style>
+  :root {
+    --bg: #f4f6f8; --card: #fff; --text: #0f172a; --muted: #64748b; --line: #e2e8f0;
+    --a1: #14b8a6; --a2: #84cc16; --warn: #f59e0b; --bad: #ef4444; --good: #10b981;
+    --shadow: 0 1px 2px rgba(15,23,42,.05), 0 8px 24px rgba(15,23,42,.06);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #0b1220; --card: #121a2b; --text: #e2e8f0; --muted: #8b98ad; --line: #1f2a3d; --shadow: none; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", "Microsoft YaHei", sans-serif; -webkit-font-smoothing: antialiased; }
+  main { max-width: 560px; margin: 0 auto; padding: max(16px, env(safe-area-inset-top)) 16px 40px; }
+  header { display: flex; align-items: center; justify-content: space-between; margin: 4px 0 16px; }
+  h1 { font-size: 20px; margin: 0; letter-spacing: -.01em; }
+  h1 span { background: linear-gradient(90deg, var(--a1), var(--a2)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .live { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+  .live i { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .live.on i { background: var(--good); box-shadow: 0 0 0 3px rgba(16,185,129,.2); }
+  h2 { font-size: 13px; color: var(--muted); font-weight: 600; margin: 20px 4px 8px; letter-spacing: .04em; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 14px; margin-bottom: 10px; box-shadow: var(--shadow); }
+  .ask { border-color: var(--warn); }
+  .row { display: flex; align-items: center; gap: 8px; }
+  .between { justify-content: space-between; }
+  .tag { font-size: 11px; padding: 1px 7px; border-radius: 6px; background: var(--line); color: var(--muted); }
+  .proj { font-weight: 700; }
+  .cmd { margin: 10px 0; padding: 10px 12px; border-radius: 10px; background: var(--bg); font: 13px/1.5 ui-monospace, Menlo, monospace; word-break: break-all; white-space: pre-wrap; }
+  details summary { color: var(--muted); font-size: 12.5px; cursor: pointer; }
+  details pre { max-height: 220px; overflow: auto; font-size: 12px; background: var(--bg); padding: 8px; border-radius: 8px; white-space: pre-wrap; word-break: break-all; }
+  .btns { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
+  button { font: inherit; border: 0; border-radius: 12px; padding: 12px; font-weight: 700; cursor: pointer; }
+  .allow { background: linear-gradient(135deg, var(--a1), var(--a2)); color: #04120f; }
+  .deny { background: var(--bad); color: #fff; }
+  .pass { grid-column: 1 / -1; background: transparent; color: var(--muted); padding: 6px; font-weight: 500; font-size: 13px; }
+  button:disabled { opacity: .5; }
+  .muted { color: var(--muted); }
+  .small { font-size: 12.5px; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; flex: none; background: var(--muted); }
+  .dot.working { background: var(--a1); animation: pulse 1.4s ease-in-out infinite; }
+  .dot.waiting { background: var(--warn); }
+  .dot.ended { background: var(--line); }
+  @keyframes pulse { 50% { opacity: .35; } }
+  .empty { text-align: center; color: var(--muted); padding: 28px 0; }
+  .err { background: var(--bad); color: #fff; border-radius: 12px; padding: 12px 14px; margin-bottom: 12px; }
+  .ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>指挥台 <span>VibeHelm</span></h1>
+    <div class="live" id="live"><i></i><span>连接中</span></div>
+  </header>
+  <div id="error"></div>
+  <h2 id="ask-title" hidden>等你确认</h2>
+  <section id="asks"></section>
+  <h2>会话</h2>
+  <section id="sessions"><div class="empty">加载中…</div></section>
+</main>
+<script>
+(function () {
+  // 口令在网址 # 后面:不会发给服务器的请求日志,也不会进浏览器历史的 Referer
+  var token = location.hash.slice(1);
+  try {
+    if (token) localStorage.setItem('vh-token', token);
+    else token = localStorage.getItem('vh-token') || '';
+  } catch (e) {}
+  var version = null;
+  var known = {};
+  var data = null;
+  var PHASE = { working: '干活中', waiting: '等你确认', idle: '空闲', ended: '已结束' };
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function ago(ms) {
+    var s = Math.max(0, Math.round(ms / 1000));
+    if (s < 60) return s + ' 秒';
+    if (s < 3600) return Math.floor(s / 60) + ' 分钟';
+    return Math.floor(s / 3600) + ' 小时';
+  }
+  function setLive(ok, text) {
+    var el = document.getElementById('live');
+    el.className = 'live' + (ok ? ' on' : '');
+    el.querySelector('span').textContent = text;
+  }
+  function showError(msg) {
+    document.getElementById('error').innerHTML = msg ? '<div class="err">' + esc(msg) + '</div>' : '';
+  }
+
+  function render() {
+    if (!data) return;
+    var skew = Date.now() - data.now;
+    var asks = data.pending.map(function (p) {
+      var left = Math.max(0, Math.round((p.deadline + skew - Date.now()) / 1000));
+      return '<article class="card ask">' +
+        '<div class="row between"><div class="row"><span class="proj">' + esc(p.project || '未知项目') + '</span><span class="tag">' + esc(p.source) + '</span></div>' +
+        '<span class="muted small">' + left + ' 秒后交回终端</span></div>' +
+        '<div class="muted small" style="margin-top:6px">想用 <b>' + esc(p.tool) + '</b>:</div>' +
+        '<div class="cmd">' + esc(p.summary || '(没有参数)') + '</div>' +
+        (p.input ? '<details><summary>完整参数</summary><pre>' + esc(p.input) + '</pre></details>' : '') +
+        '<div class="btns"><button class="allow" data-id="' + p.id + '" data-d="allow">允许</button>' +
+        '<button class="deny" data-id="' + p.id + '" data-d="deny">拒绝</button>' +
+        '<button class="pass" data-id="' + p.id + '" data-d="pass">回到电脑上处理</button></div></article>';
+    }).join('');
+    document.getElementById('asks').innerHTML = asks;
+    document.getElementById('ask-title').hidden = !data.pending.length;
+    var list = data.sessions.map(function (s) {
+      var dur = s.turnStartedAt ? ' · 已 ' + ago(Date.now() - skew - s.turnStartedAt) : '';
+      var what = s.phase === 'working' && s.tool ? s.tool + (s.detail ? ':' + s.detail : '') : (s.prompt || '');
+      return '<article class="card"><div class="row between"><div class="row" style="min-width:0"><span class="dot ' + esc(s.phase) + '"></span>' +
+        '<span class="proj ellipsis">' + esc(s.project || '未知项目') + '</span><span class="tag">' + esc(s.source) + '</span></div>' +
+        '<span class="muted small">' + (PHASE[s.phase] || '') + dur + '</span></div>' +
+        (what ? '<div class="muted small ellipsis" style="margin-top:6px">' + esc(what) + '</div>' : '') + '</article>';
+    }).join('');
+    document.getElementById('sessions').innerHTML = list || '<div class="empty">还没有会话。在电脑上开一个 Claude Code 或 Codex 试试</div>';
+  }
+
+  function api(path, opts) {
+    opts = opts || {};
+    opts.headers = Object.assign({ 'X-Token': token }, opts.headers || {});
+    return fetch(path, opts).then(function (r) {
+      if (r.status === 401) throw new Error('口令不对:请在电脑上的指挥台里重新扫码');
+      if (!r.ok) throw new Error('出错了(' + r.status + ')');
+      return r.json();
+    });
+  }
+
+  function poll() {
+    var q = version === null ? '' : '?since=' + version;
+    api('/api/state' + q).then(function (d) {
+      showError('');
+      setLive(true, '已连接');
+      // 新来的审批:震动一下
+      d.pending.forEach(function (p) {
+        if (!known[p.id] && version !== null && navigator.vibrate) navigator.vibrate([80, 60, 80]);
+        known[p.id] = true;
+      });
+      data = d;
+      version = d.version;
+      render();
+      poll();
+    }).catch(function (e) {
+      setLive(false, '已断开');
+      showError(e.message === 'Failed to fetch' ? '连不上电脑:请确认手机和电脑在同一个 Wi-Fi,并且指挥台开着' : e.message);
+      setTimeout(poll, 3000);
+    });
+  }
+
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest('button[data-id]');
+    if (!b) return;
+    var card = b.closest('.card');
+    card.querySelectorAll('button').forEach(function (x) { x.disabled = true; });
+    api('/api/decide', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: Number(b.dataset.id), decision: b.dataset.d }) })
+      .then(function (r) { if (!r.ok) showError('这条已经处理过或已超时'); })
+      .catch(function (err) { showError(err.message); card.querySelectorAll('button').forEach(function (x) { x.disabled = false; }); });
+  });
+
+  if (!token) {
+    showError('缺少口令:请在电脑上的指挥台 →「手机审批」里扫码打开');
+    setLive(false, '未授权');
+  } else {
+    poll();
+    setInterval(render, 1000);
+  }
+})();
+</script>
+</body>
+</html>

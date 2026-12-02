@@ -1,0 +1,8 @@
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/schemas/
+# 单测只留本地
+tests/
+.DS_Store
+*.log

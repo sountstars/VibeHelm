@@ -1,0 +1,27 @@
+{
+  "name": "vibehelm",
+  "private": true,
+  "version": "0.1.0",
+  "description": "指挥台 VibeHelm:一个菜单栏就盯住所有 Claude Code / Codex 会话,远程审批、用量花费、每日战报",
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "~2.11.1",
+    "@tauri-apps/plugin-autostart": "~2.5.1",
+    "@tauri-apps/plugin-notification": "~2.3.3"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "~2.11.1",
+    "@types/node": "^22.0.0",
+    "typescript": "~5.9.0",
+    "vite": "^7.0.0",
+    "vitest": "^3.2.0"
+  }
+}
