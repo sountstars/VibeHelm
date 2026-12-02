@@ -403,7 +403,7 @@ impl Scanner {
             .collect();
         rows.sort_unstable();
         let mut session_info: Vec<SessionInfo> = sessions.into_values().collect();
-        session_info.sort_by(|a, b| b.last_ms.cmp(&a.last_ms));
+        session_info.sort_by_key(|i| std::cmp::Reverse(i.last_ms));
         Report { models, projects, sessions: session_ids, rows, session_info, files: paths.len(), millis: started.elapsed().as_millis() as u64 }
     }
 }
